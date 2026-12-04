@@ -62,9 +62,11 @@ python3 tools/package_cores.py macos --app build/full-universal/FluxPinyin.app \
 make macos-update FLUX_UPDATE_SIGNING_KEY=/path/to/release-key.pem
 ```
 
-完整安装包包含文字内核，可用于新装。打包时使用固定版本的官方 ZIP，并为输出选择尚不存在的文件名。[内核版本与来源](engines.md)
+完整安装包包含两个文字内核。打包时使用固定版本的官方 ZIP，并为输出选择尚不存在的文件名。验证首次安装时，解压生成的 ZIP，双击「安装流式拼音」即可离线安装到当前账户。[内核版本与来源](engines.md)
 
 把 `build/FluxPinyin-macOS-Update.zip` 部署到配置的地址。匿名下载后运行 `shasum -a 256`，核对结果与构建输出一致。发布私钥由维护者单独保管。独立发行版应将匹配自己签名私钥的 RSA 公钥写入 `macos/Info.plist` 的 `FluxUpdatePublicKey`。
+
+验证升级时，在已配置该地址的旧版输入法菜单中点「检查更新…」。也可以手动解压轻量更新包，双击「更新流式拼音」。更新器会复用本机已安装的文字内核。
 
 ## 性能测量
 
