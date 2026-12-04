@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleDisplayName</key>
+  <string>流式拼音</string>
+  <key>CFBundleName</key>
+  <string>FluxPinyin</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.astkaasa.inputmethod.FluxPinyin</string>
+  <key>CFBundleExecutable</key>
+  <string>FluxPinyin</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.31</string>
+  <key>CFBundleVersion</key>
+  <string>32</string>
+  <key>FluxUpdatePublicKey</key>
+  <data>MIIBCgKCAQEAt3Aoqcr3ayHea2f23+YRnO1u/W4ILKawKtZwbjXVINiPjsqjSQFpORtSh8DmlWF/MrMI+u9zfxpSjSrj0GqgneBwLPBx1GPxh2hu9A5Nt/KFC8RfwMrVTJFhMWsWVUX33Phr/yeCha5N8s/63f3qoi73o3KCoIk4BTaICqfvbiZ9Tm4LcYEHs+B2y5MGaAtQl/HX+cv2vU3bwsse4EsfbOyGXs9l+ueIX9p6xA6qcb5J9Vxw4RoXCI0AK66wUF64Ef7SH1yfpWYuuNIbenTsUyMQ+3JSic3+7GrK3xZWF1w6rfadgSl3PYMcZQi5w+7aoCTmHw8c/DLiKhw6wq661wIDAQAB</data>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>LSBackgroundOnly</key>
+  <false/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>InputMethodConnectionName</key>
+  <string>com.astkaasa.inputmethod.FluxPinyin_Connection</string>
+  <key>InputMethodServerControllerClass</key>
+  <string>FluxInputController</string>
+  <key>InputMethodServerDelegateClass</key>
+  <string>FluxInputController</string>
+  <key>TISInputSourceID</key>
+  <string>com.astkaasa.inputmethod.FluxPinyin</string>
+  <key>TISIntendedLanguage</key>
+  <string>zh-Hans</string>
+  <key>tsInputMethodCharacterRepertoireKey</key>
+  <array><string>Hans</string><string>Latn</string></array>
+  <key>tsInputMethodIconFileKey</key>
+  <string>PinyinMenu.pdf</string>
+</dict>
+</plist>

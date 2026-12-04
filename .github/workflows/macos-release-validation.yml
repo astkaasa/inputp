@@ -1,0 +1,45 @@
+name: Validate the macOS release candidate
+
+# Actions paused. Replace the placeholder trigger with the commented block to resume.
+on:
+  push:
+    branches: ['temporarily-disabled-do-not-run']
+# on:
+#   push:
+#     branches: [main]
+#   workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-window:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-15-intel, macos-26]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the AppKit and installer regressions
+        run: |
+          make macos-check macos-installer MACOS_ARCH_FLAGS="-arch arm64 -arch x86_64"
+          FLUX_MACOS_UPDATE_CHECK="$PWD/build/flux-candidate-check" make test
+          build/flux-candidate-check
+          build/flux-engine-check wetype "$PWD/tests/wetype_protocol_fixture.py"
+  update:
+    needs: candidate-window
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the verified universal update
+        run: |
+          make macos-update-archive
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.event.repository.private }}
+        with:
+          name: FluxPinyin-macOS-Update-for-signing
+          path: build/universal-update/unsigned.zip
+          if-no-files-found: error

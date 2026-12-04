@@ -1,0 +1,50 @@
+name: Measure original engine latency
+
+# Actions paused. Replace the placeholder trigger with the commented block to resume.
+on:
+  push:
+    branches: ['temporarily-disabled-do-not-run']
+# on:
+#   push:
+#     branches: [main]
+#     paths:
+#       - 'tools/benchmark*'
+#       - '.github/workflows/performance.yml'
+#   workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  doubao:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify the input source
+        run: |
+          make test macos-check
+          build/flux-engine-check wetype "$PWD/tests/wetype_protocol_fixture.py"
+      - name: Fetch and verify the original framework
+        run: |
+          curl -fsSL --retry 2 --max-time 180 'https://lf-wave.doubaocdn.com/obj/doubao-ime/app/macos/DoubaoImeInstaller_v1010204_release.zip' -o "$RUNNER_TEMP/Doubao.zip"
+          python3 tools/vendor_cores.py doubao "$RUNNER_TEMP/Doubao.zip" --arch "$(uname -m)" --out "$RUNNER_TEMP/doubao"
+          cp build/flux-engine-check "$RUNNER_TEMP/doubao/"
+      - name: Exercise the Doubao text core with networking blocked
+        run: |
+          /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+            "$RUNNER_TEMP/doubao/flux-engine-check" doubao "$RUNNER_TEMP/doubao/Frameworks"
+      - name: Measure native conversions and selection
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          uname -m
+          xcrun clang -fobjc-arc -Wall -Wextra -Werror -Imacos -mmacosx-version-min=13.0 \
+            -framework Foundation -Wl,-rpath,@loader_path/Frameworks \
+            -o "$RUNNER_TEMP/doubao/bench" tools/benchmark_doubao.m macos/Engine.m macos/DoubaoEngine.m macos/Session.m
+          for scheme in full xiaohe; do
+            for preview in off on; do
+              "$RUNNER_TEMP/doubao/bench" "$RUNNER_TEMP/doubao/Frameworks" tests/performance.tsv "$scheme" 50 "$preview"
+              "$RUNNER_TEMP/doubao/bench" "$RUNNER_TEMP/doubao/Frameworks" tests/performance.tsv "$scheme" 2 "$preview" 25
+            done
+          done

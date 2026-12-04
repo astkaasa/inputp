@@ -1,0 +1,167 @@
+name: Build and verify Flux Pinyin
+
+# Actions paused. Replace the placeholder trigger with the commented block to resume.
+on:
+  push:
+    branches: ['temporarily-disabled-do-not-run']
+# on:
+#   push:
+#   workflow_dispatch:
+#     inputs:
+#       macos:
+#         description: macOS version for the desktop test
+#         type: choice
+#         options: [macos-15, macos-26]
+#         default: macos-15
+#       offline_installer:
+#         description: Make the verified offline installer available in this private run
+#         type: boolean
+#         default: false
+
+permissions:
+  contents: read
+
+jobs:
+  extraction-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests
+
+  doubao-macos:
+    runs-on: ${{ inputs.macos || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the native input source
+        run: |
+          make macos-check macos-installer MACOS_ARCH_FLAGS="-arch arm64 -arch x86_64"
+          lipo build/FluxPinyin.app/Contents/MacOS/FluxPinyin -verify_arch arm64 x86_64
+          lipo build/flux-installer -verify_arch arm64 x86_64
+      - name: Package the input method host
+        run: ditto -c -k --keepParent build/FluxPinyin.app "$RUNNER_TEMP/FluxPinyin-macOS.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FluxPinyin-macOS
+          path: ${{ runner.temp }}/FluxPinyin-macOS.zip
+          if-no-files-found: error
+      - name: Verify Shift tap, menu commands, and native candidate options
+        run: build/flux-candidate-check
+      - name: Fetch and extract the original Doubao framework
+        run: |
+          curl -fsSL --retry 2 --max-time 180 'https://lf-wave.doubaocdn.com/obj/doubao-ime/app/macos/DoubaoImeInstaller_v1010204_release.zip' -o "$RUNNER_TEMP/Doubao.zip"
+          python3 tools/vendor_cores.py doubao "$RUNNER_TEMP/Doubao.zip" --arch "$(uname -m)" --out "$RUNNER_TEMP/doubao"
+      - name: Replay pinyin against the extracted framework
+        run: |
+          xcrun clang -Wall -Wextra -Werror -fobjc-arc -framework Foundation \
+            -Wl,-rpath,@loader_path/Frameworks tools/doubao_probe.m -o "$RUNNER_TEMP/doubao/doubao-probe"
+          "$RUNNER_TEMP/doubao/doubao-probe" "$RUNNER_TEMP/doubao" nihao 你好
+
+      - name: Exercise full Pinyin and Xiaohe on the original engine
+        run: |
+          cp build/flux-engine-check "$RUNNER_TEMP/doubao/flux-engine-check"
+          "$RUNNER_TEMP/doubao/flux-engine-check" doubao "$RUNNER_TEMP/doubao/Frameworks"
+      - name: Verify the WeType client pipe and scheme switching
+        run: build/flux-engine-check wetype "$PWD/tests/wetype_protocol_fixture.py"
+      - name: Build and install the offline bundle
+        run: |
+          python3 tools/package_cores.py macos --app build/FluxPinyin.app \
+            --archive "$RUNNER_TEMP/Doubao.zip" --out "$RUNNER_TEMP/FluxPinyin-offline.zip"
+          ditto -x -k "$RUNNER_TEMP/FluxPinyin-offline.zip" "$RUNNER_TEMP/offline"
+          downloaded="$RUNNER_TEMP/offline/FluxPinyin-macOS/FluxPinyin.app"
+          quarantine=$(printf '0083;%x;Safari;' "$(date +%s)")
+          /usr/bin/xattr -r -w com.apple.quarantine "$quarantine" "$downloaded"
+          /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+            /bin/bash "$RUNNER_TEMP/offline/FluxPinyin-macOS/Install.command"
+          installed="$HOME/Library/Input Methods/FluxPinyin.app"
+          test "$(/usr/bin/xattr -p com.apple.quarantine "$downloaded")" = "$quarantine"
+          for path in "$installed" "$installed/Contents/MacOS/FluxPinyin"; do
+            if /usr/bin/xattr -p com.apple.quarantine "$path" >/dev/null 2>&1; then
+              echo "Download quarantine was copied into the locally signed installation at $path."
+              exit 1
+            fi
+          done
+          if /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
+            /usr/bin/arch -x86_64 \
+              "$HOME/Library/Input Methods/FluxPinyin.app/Contents/MacOS/FluxPinyin" --check-doubao
+          fi
+      - name: Verify the signed graphical installer and upgrade
+        run: |
+          python3 tools/package_cores.py macos --app build/FluxPinyin.app --installer build/flux-installer \
+            --archive "$RUNNER_TEMP/Doubao.zip" --out "$RUNNER_TEMP/FluxPinyin-Graphical.zip"
+          ditto -x -k "$RUNNER_TEMP/FluxPinyin-Graphical.zip" "$RUNNER_TEMP/graphical"
+          installer="$RUNNER_TEMP/graphical/Install Flux Pinyin.app"
+          codesign --verify --strict --all-architectures "$installer"
+          payload="$installer/Contents/Resources/FluxPinyin.zip"
+          quarantine=$(printf '0083;%x;Safari;' "$(date +%s)")
+          xattr -w com.apple.quarantine "$quarantine" "$payload"
+          installed="$HOME/Library/Input Methods/FluxPinyin.app"
+          original_inode=$(stat -f '%i' "$installed")
+          defaults write com.astkaasa.inputmethod.FluxPinyin CandidateCount -int 7
+          status=0
+          /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+            "$installer/Contents/MacOS/FluxPinyinInstaller" --install || status=$?
+          test "$status" -eq 0 || test "$status" -eq 75
+          test "$original_inode" != "$(stat -f '%i' "$installed")"
+          test "$(defaults read com.astkaasa.inputmethod.FluxPinyin CandidateCount)" = 7
+          test "$(xattr -p com.apple.quarantine "$payload")" = "$quarantine"
+          ! xattr -p com.apple.quarantine "$installed/Contents/MacOS/FluxPinyin"
+          codesign --verify --strict --all-architectures "$installed"
+          "$installed/Contents/MacOS/FluxPinyin" --check-doubao
+          open -n "$installer"
+          for attempt in {1..20}; do
+            installer_pid=$(pgrep -f '/Install Flux Pinyin\.app/Contents/MacOS/FluxPinyinInstaller$' || true)
+            if [[ -n "$installer_pid" ]]; then break; fi
+            sleep 0.2
+          done
+          test -n "$installer_pid"
+          kill "$installer_pid"
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.event.repository.private && inputs.offline_installer }}
+        with:
+          name: FluxPinyin-Graphical-Installer
+          path: ${{ runner.temp }}/FluxPinyin-Graphical.zip
+          if-no-files-found: error
+          retention-days: 1
+      - name: Verify the installed input source in a native text view
+        timeout-minutes: 3
+        run: |
+          "$HOME/Library/Input Methods/FluxPinyin.app/Contents/MacOS/FluxPinyin" --status
+          make build/flux-inputsource-check
+          defaults write com.astkaasa.inputmethod.FluxPinyin Scheme -int 0
+          defaults write com.astkaasa.inputmethod.FluxPinyin Vendor -int 0
+          status=0
+          bash tests/run_macos_desktop.sh build/flux-inputsource-check || status=$?
+          if [ "$status" -eq 77 ]; then
+            # The hosted runner is a disposable login session. Some macOS
+            # versions return success from TISEnableInputSource but leave a
+            # third-party input method out of the enabled preferences.
+            entry='<dict><key>Bundle ID</key><string>com.astkaasa.inputmethod.FluxPinyin</string><key>InputSourceKind</key><string>Keyboard Input Method</string></dict>'
+            add_test_source() {
+              if ! defaults read "$1" "$2" 2>/dev/null | grep -Fq com.astkaasa.inputmethod.FluxPinyin; then
+                defaults write "$1" "$2" -array-add "$entry"
+              fi
+            }
+            add_test_source com.apple.HIToolbox AppleEnabledInputSources
+            add_test_source com.apple.inputsources AppleEnabledThirdPartyInputSources
+            open -g "$HOME/Library/Input Methods/FluxPinyin.app"
+            killall -u "$(id -un)" TextInputMenuAgent 2>/dev/null || true
+            status=0
+            bash tests/run_macos_desktop.sh build/flux-inputsource-check || status=$?
+          fi
+          if [ "$status" -ne 0 ]; then
+            apple_status=0
+            bash tests/run_macos_desktop.sh build/flux-inputsource-check --apple-pinyin || apple_status=$?
+            if [ "$apple_status" -eq 77 ]; then
+              defaults write com.apple.HIToolbox AppleEnabledInputSources -array-add \
+                '<dict><key>Bundle ID</key><string>com.apple.inputmethod.SCIM</string><key>InputSourceKind</key><string>Keyboard Input Method</string></dict>' \
+                '<dict><key>Bundle ID</key><string>com.apple.inputmethod.SCIM</string><key>Input Mode</key><string>com.apple.inputmethod.SCIM.ITABC</string><key>InputSourceKind</key><string>Input Mode</string></dict>'
+              apple_status=0
+              bash tests/run_macos_desktop.sh build/flux-inputsource-check --apple-pinyin || apple_status=$?
+            fi
+            echo "Apple Pinyin control test status: $apple_status"
+            pgrep -x -l FluxPinyin || true
+            log show --last 2m --style compact \
+              --predicate 'process == "FluxPinyin" OR (process == "flux-inputsource-check" AND eventMessage CONTAINS "IMK")' \
+              2>/dev/null | tail -30 || true
+          fi
+          exit "$status"

@@ -1,0 +1,154 @@
+name: Package and test both macOS text engines
+
+# Actions paused. Replace the placeholder trigger with the commented block to resume.
+on:
+  push:
+    branches: ['temporarily-disabled-do-not-run']
+# on:
+#   push:
+#     branches: [main]
+#     paths:
+#       - 'macos/WeType*'
+#       - 'tools/prepare_wetype_macos.py'
+#       - '.github/workflows/wetype-native.yml'
+#   workflow_dispatch:
+#     inputs:
+#       macos:
+#         description: macOS runner image
+#         type: choice
+#         options: [macos-15, macos-15-intel, macos-26]
+#         default: macos-15
+#       doubao_artifact_run:
+#         description: Optional earlier private build containing FluxPinyin-Graphical-Installer
+#         type: string
+#       measure:
+#         description: Run the latency benchmark in addition to the regression tests
+#         type: boolean
+#         default: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  native:
+    runs-on: ${{ inputs.macos || 'macos-15-intel' }}
+    timeout-minutes: 12
+    env:
+      FLUX_WETYPE_DIAGNOSTICS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the universal input method and installer
+        run: |
+          make test macos-check macos-installer MACOS_ARCH_FLAGS="-arch arm64 -arch x86_64"
+          build/flux-candidate-check
+      - name: Package the host-only update
+        run: |
+          python3 tools/package_cores.py macos --app build/FluxPinyin.app --installer build/flux-installer \
+            --reuse-installed-cores --out "$RUNNER_TEMP/FluxPinyin-macOS-Update.zip"
+      - name: Fetch and sign the pinned WeType text image
+        run: |
+          python3 tools/download_wetype.py "$RUNNER_TEMP/WeType.zip"
+          python3 tools/prepare_wetype_macos.py "$RUNNER_TEMP/WeType.zip" "$(uname -m)" "$RUNNER_TEMP/core" --sign
+      - name: Exercise local WeType before packaging
+        run: |
+          worker="$PWD/build/FluxPinyin.app/Contents/MacOS/FluxWeTypeWorker"
+          build/flux-engine-check wetype-native "$worker" "$RUNNER_TEMP/core"
+      - name: Measure typing and selection
+        if: ${{ github.event_name == 'push' || inputs.measure }}
+        run: |
+          worker="$PWD/build/FluxPinyin.app/Contents/MacOS/FluxWeTypeWorker"
+          env -u FLUX_WETYPE_DIAGNOSTICS python3 tools/benchmark_wetype.py \
+            --host "$worker" --runtime "$RUNNER_TEMP/core" --rounds 8
+          env -u FLUX_WETYPE_DIAGNOSTICS python3 tools/benchmark_wetype.py \
+            --host "$worker" --runtime "$RUNNER_TEMP/core" --rounds 2 --interval-ms 15 --fixed-rate
+          env -u FLUX_WETYPE_DIAGNOSTICS FLUX_WETYPE_DISABLE_PREVIEWS=1 python3 tools/benchmark_wetype.py \
+            --host "$worker" --runtime "$RUNNER_TEMP/core" --rounds 2 --interval-ms 15 --fixed-rate
+      - name: Download the pinned official Doubao archive
+        id: download_doubao
+        if: ${{ inputs.doubao_artifact_run == '' }}
+        continue-on-error: true
+        run: |
+          curl -fsSL --http1.1 --retry 2 --retry-all-errors --connect-timeout 12 --max-time 120 \
+            'https://lf-wave.doubaocdn.com/obj/doubao-ime/app/macos/DoubaoImeInstaller_v1010204_release.zip' -o "$RUNNER_TEMP/Doubao.zip"
+      - name: Find a previously verified Doubao archive after a download failure
+        id: previous_doubao
+        if: ${{ steps.download_doubao.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=FluxPinyin-Graphical-Installer" \
+            --jq 'first(.artifacts[] | select(.expired == false) | .workflow_run.id)')
+          test -n "$run_id"
+          printf 'run_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.doubao_artifact_run != '' || steps.previous_doubao.outputs.run_id != '' }}
+        with:
+          name: FluxPinyin-Graphical-Installer
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.doubao_artifact_run || steps.previous_doubao.outputs.run_id }}
+          path: ${{ runner.temp }}/previous-artifact
+      - name: Package both original text engines
+        run: |
+          if [[ -d "$RUNNER_TEMP/previous-artifact" ]]; then
+            ditto -x -k "$RUNNER_TEMP/previous-artifact/FluxPinyin-Graphical.zip" "$RUNNER_TEMP/previous"
+            previous="$RUNNER_TEMP/previous/Install Flux Pinyin.app"
+            codesign --verify --strict --all-architectures "$previous"
+            ditto -x -k "$previous/Contents/Resources/FluxPinyin.zip" "$RUNNER_TEMP/previous-payload"
+            doubao=(--doubao-app "$RUNNER_TEMP/previous-payload/FluxPinyin.app")
+          else
+            doubao=(--archive "$RUNNER_TEMP/Doubao.zip")
+          fi
+          python3 tools/package_cores.py macos --app build/FluxPinyin.app --installer build/flux-installer \
+            "${doubao[@]}" --wetype-archive "$RUNNER_TEMP/WeType.zip" \
+            --out "$RUNNER_TEMP/FluxPinyin-macOS-Installer.zip"
+      - name: Verify graphical installation and the local WeType session
+        run: |
+          ditto -x -k "$RUNNER_TEMP/FluxPinyin-macOS-Installer.zip" "$RUNNER_TEMP/graphical"
+          installer="$RUNNER_TEMP/graphical/Install Flux Pinyin.app"
+          codesign --verify --strict --all-architectures "$installer"
+          result=0
+          "$installer/Contents/MacOS/FluxPinyinInstaller" --install || result=$?
+          test "$result" -eq 0 || test "$result" -eq 75
+          installed="$HOME/Library/Input Methods/FluxPinyin.app"
+          "$installed/Contents/MacOS/FluxPinyin" --check-doubao
+          "$installed/Contents/MacOS/FluxPinyin" --check-wetype
+          worker="$installed/Contents/MacOS/FluxWeTypeWorker"
+          runtime="$installed/Contents/Resources/Vendor/WeType/$(uname -m)"
+          build/flux-engine-check wetype-native "$worker" "$runtime"
+      - name: Verify the update preserves the installed cores and preferences
+        run: |
+          ditto -x -k "$RUNNER_TEMP/FluxPinyin-macOS-Update.zip" "$RUNNER_TEMP/update"
+          updater="$RUNNER_TEMP/update/Update Flux Pinyin.app"
+          codesign --verify --strict --all-architectures "$updater"
+          zipinfo -1 "$updater/Contents/Resources/FluxPinyin-Update.zip" > "$RUNNER_TEMP/update-files"
+          if grep -F '/Resources/Vendor/' "$RUNNER_TEMP/update-files"; then exit 1; fi
+          installed="$HOME/Library/Input Methods/FluxPinyin.app"
+          vendor="$installed/Contents/Resources/Vendor"
+          shasum -a 256 "$vendor/Frameworks/OimeEngine.framework/Versions/A/OimeEngine" \
+            "$vendor/WeType/$(uname -m)/engine.bundle" > "$RUNNER_TEMP/installed-cores.sha256"
+          defaults write com.astkaasa.inputmethod.FluxPinyin CandidateCount -int 7
+          result=0
+          "$updater/Contents/MacOS/FluxPinyinInstaller" --install || result=$?
+          test "$result" -eq 0 || test "$result" -eq 75
+          shasum -a 256 -c "$RUNNER_TEMP/installed-cores.sha256"
+          test "$(defaults read com.astkaasa.inputmethod.FluxPinyin CandidateCount)" = 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.event.repository.private }}
+        with:
+          name: FluxPinyin-macOS-Update
+          path: ${{ runner.temp }}/FluxPinyin-macOS-Update.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.event.repository.private }}
+        with:
+          name: FluxPinyin-Native-macOS-Installer
+          path: ${{ runner.temp }}/FluxPinyin-macOS-Installer.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify the Intel slice under Rosetta when available
+        run: |
+          if [[ $(uname -m) == arm64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 "$HOME/Library/Input Methods/FluxPinyin.app/Contents/MacOS/FluxPinyin" --check-wetype
+          fi
