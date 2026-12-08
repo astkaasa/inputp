@@ -17,9 +17,9 @@
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.31</string>
+  <string>0.1.37</string>
   <key>CFBundleVersion</key>
-  <string>32</string>
+  <string>38</string>
   <key>FluxUpdatePublicKey</key>
   <data>MIIBCgKCAQEAt3Aoqcr3ayHea2f23+YRnO1u/W4ILKawKtZwbjXVINiPjsqjSQFpORtSh8DmlWF/MrMI+u9zfxpSjSrj0GqgneBwLPBx1GPxh2hu9A5Nt/KFC8RfwMrVTJFhMWsWVUX33Phr/yeCha5N8s/63f3qoi73o3KCoIk4BTaICqfvbiZ9Tm4LcYEHs+B2y5MGaAtQl/HX+cv2vU3bwsse4EsfbOyGXs9l+ueIX9p6xA6qcb5J9Vxw4RoXCI0AK66wUF64Ef7SH1yfpWYuuNIbenTsUyMQ+3JSic3+7GrK3xZWF1w6rfadgSl3PYMcZQi5w+7aoCTmHw8c/DLiKhw6wq661wIDAQAB</data>
   <key>LSMinimumSystemVersion</key>

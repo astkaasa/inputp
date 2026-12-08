@@ -66,6 +66,7 @@ static void checkModeHintPosition(void) {
 }
 
 @interface FluxMenuTestController : FluxInputController
+@property(nonatomic) BOOL legacyHorizontal;
 @property(nonatomic) BOOL configured;
 @property(nonatomic) BOOL openedUpdate;
 @property(nonatomic) FluxVendor requestedVendor;
@@ -272,6 +273,7 @@ static void checkClientShiftRouting(FluxMenuTestController *active, FluxMenuTest
 }
 
 @implementation FluxMenuTestController
+- (BOOL)usesNativeGrid { return !self.legacyHorizontal && [super usesNativeGrid]; }
 - (id)client { return self.testClient; }
 
 - (void)checkForUpdate:(__unused NSDictionary *)info { self.openedUpdate = YES; }
@@ -329,8 +331,10 @@ static void checkCandidateNumbers(FluxMenuTestController *controller, FluxTestIn
         IMKCandidates *panel = [controller valueForKey:@"panel"];
         CHECK(panel.panelType == kIMKSingleRowSteppingCandidatePanel && [panel.selectionKeys isEqual:digits]);
     }
+    IMKCandidates *horizontal = [controller valueForKey:@"panel"];
     selectMenuItem(controller, @selector(toggleCandidateLayout:), client);
     IMKCandidates *panel = [controller valueForKey:@"panel"];
+    CHECK(panel == horizontal);
     CHECK(panel.panelType == kIMKSingleColumnScrollingCandidatePanel && [panel.selectionKeys isEqual:digits]);
     CHECK(![panel.attributes[(NSString *)IMKCandidatesSendServerKeyEventFirst] boolValue]);
     CHECK([[controller candidates:client] isEqual:words]);
@@ -455,6 +459,79 @@ static void checkCompactPaging(FluxMenuTestController *controller, FluxTestInput
 }
 @end
 
+// A native row can fit six of nine labels. The badge numbers start over on the next row.
+@interface FluxGridFixture : FluxTestBadgePanel
+@property(nonatomic) BOOL isExpanded;
+@property(nonatomic) NSInteger lineIndexForSelectedCandidate;
+@property(nonatomic, copy) NSArray *words;
+@end
+@implementation FluxGridFixture
+- (IMKCandidatePanelType)panelType { return kIMKScrollingGridCandidatePanel; }
+- (id)expandableWindowController { return self; }
+- (void)expand { self.isExpanded = YES; }
+- (void)collapse { self.isExpanded = NO; }
+- (void)moveDown:(__unused id)sender { self.lineIndexForSelectedCandidate = 1; }
+- (void)moveUp:(__unused id)sender { self.lineIndexForSelectedCandidate = 0; }
+- (NSArray *)stringIdentifiersForVisibleItemsInFirstLine {
+    return [self.words subarrayWithRange:NSMakeRange(0, 6)];
+}
+- (id)listView { return self; }
+- (NSDictionary *)selectionKeyToCandidateMapping {
+    return self.lineIndexForSelectedCandidate == 1
+        ? @{@"1": @{@"text": self.words[6]}, @"2": @{@"text": self.words[7]}, @"3": @{@"text": self.words[8]}}
+        : @{@"1": @{@"text": self.words[0]}};
+}
+@end
+
+static void checkGridRouting(FluxMenuTestController *controller, FluxTestInputClient *client) {
+    FluxCandidateTestEngine *engine = [FluxCandidateTestEngine new];
+    engine.state = [FluxState new];
+    engine.pageSize = FluxMaximumEnginePageSize;
+    engine.state.spelling = engine.state.marked = @"thhv";
+    NSArray *words = @[@"同回话", @"通回话", @"同辉", @"通惠", @"通汇", @"童辉", @"桐辉", @"同晖", @"铜灰"];
+    engine.state.hasNext = YES;
+    FluxGridFixture *grid = [FluxGridFixture new];
+    grid.words = engine.state.candidates = words;
+    [controller setValue:[[FluxSession alloc] initWithEngine:engine] forKey:@"session"];
+    [controller setValue:grid forKey:@"panel"];
+    [controller setValue:words forKey:@"sourcePage"];
+    [controller setValue:engine.state.spelling forKey:@"sourceSpelling"];
+    [controller setValue:engine.state.selectedPrefix forKey:@"sourcePrefix"];
+    [controller setValue:words forKey:@"visible"];
+    [controller setValue:words forKey:@"panelData"];
+    CHECK([controller handleEvent:candidateKey(kVK_ANSI_7, @"7") client:client]);
+    CHECK(!gridEqualKey(candidateKey(kVK_ANSI_Equal, @";")));
+    CHECK(!gridEqualKey(candidateKey(kVK_ANSI_A, @"")));
+    for (NSString *characters in @[@"=", @""]) {
+        NSUInteger inserts = client.insertCount;
+        CHECK([controller handleEvent:candidateKey(kVK_ANSI_Equal, characters) client:client]);
+        CHECK(grid.isExpanded && [engine.state.spelling isEqual:@"thhv"]);
+        CHECK(client.insertCount == inserts && !grid.lineIndexForSelectedCandidate && engine.state.candidates == words);
+        [grid collapse];
+    }
+    CHECK([controller handleEvent:candidateKey(kVK_ANSI_Equal, @"=") client:client]);
+    CHECK([controller handleEvent:candidateKey(kVK_ANSI_KeypadPlus, @"+") client:client]);
+    CHECK(grid.lineIndexForSelectedCandidate == 1 && engine.state.candidates == words);
+    CHECK([controller handleEvent:candidateKey(kVK_UpArrow, @"") client:client]);
+    CHECK(!grid.lineIndexForSelectedCandidate && grid.isExpanded);
+    CHECK([controller handleEvent:candidateKey(kVK_ANSI_Minus, @"-") client:client]);
+    CHECK(!grid.isExpanded);
+    CHECK([controller handleEvent:candidateKey(kVK_DownArrow, @"") client:client] && grid.isExpanded);
+    CHECK([controller handleEvent:candidateKey(kVK_ANSI_Equal, @"=") client:client]);
+    CHECK([controller handleEvent:candidateKey(kVK_ANSI_2, @"2") client:client]);
+    CHECK(engine.chosenIndex == 7 && [client.inserted isEqual:words[7]] && !engine.state.spelling.length);
+    CHECK([controller valueForKey:@"panel"] == grid);
+
+    engine.state.spelling = engine.state.marked = @"thhv";
+    engine.state.candidates = words;
+    grid.isExpanded = YES;
+    grid.lineIndexForSelectedCandidate = 1;
+    [controller setValue:words forKey:@"visible"];
+    CHECK([controller handleEvent:candidateKey(kVK_ANSI_Equal, @"=") client:client]);
+    CHECK(([engine.state.candidates isEqual:@[@"下一页"]]) && engine.state.spelling.length);
+    [controller hideCandidates];
+}
+
 static void checkVisibleBadgeMapping(FluxMenuTestController *controller) {
     FluxTestBadgePanel *panel = [FluxTestBadgePanel new];
     id oldPanel = [controller valueForKey:@"panel"];
@@ -516,6 +593,7 @@ static void checkNumbersAcrossClients(FluxMenuTestController *first, FluxMenuTes
     engine.state = [FluxState new];
     NSArray *words = @[@"5G", @"2号线"];
     FluxMenuTestController *previous = nil;
+    __weak IMKCandidates *sharedPanel = nil;
     for (FluxMenuTestController *controller in @[first, second, first]) {
         FluxTestInputClient *client = controller.testClient;
         FluxTestInputClient *oldClient = previous.testClient;
@@ -529,6 +607,13 @@ static void checkNumbersAcrossClients(FluxMenuTestController *first, FluxMenuTes
         engine.state.spelling = @"g";
         engine.state.candidates = words;
         [controller syncCandidatesReposition:NO];
+        IMKCandidates *current = [controller valueForKey:@"panel"];
+        CHECK(current && (!previous || current == sharedPanel));
+        if (current.panelType == kIMKScrollingGridCandidatePanel && [current respondsToSelector:@selector(setSortingModes:)]) {
+            NSArray<NSString *> *modes = FluxGridValue(current, @"sortingModes");
+            CHECK(modes.count == 1 && modes.firstObject.length > 0);
+        }
+        sharedPanel = current;
         if (previous) {
             CHECK(![previous handleEvent:candidateKey(kVK_ANSI_O, @"o") client:oldClient]);
             [previous candidateSelected:[[NSAttributedString alloc] initWithString:@"2号线"]];
@@ -557,6 +642,8 @@ static void checkMenu(void) {
     FluxMenuTestController *active = [[FluxMenuTestController alloc] initWithServer:server delegate:nil client:nil];
     FluxMenuTestController *other = [[FluxMenuTestController alloc] initWithServer:server delegate:nil client:nil];
     CHECK(active && other);
+    // Exercise the single-row fallback on SDKs that also provide the expandable grid.
+    active.legacyHorizontal = other.legacyHorizontal = YES;
     FluxTestInputClient *primary = [FluxTestInputClient new];
     primary.bundleIdentifier = @"test.Flux.Primary";
     active.testClient = primary;
@@ -594,6 +681,12 @@ static void checkMenu(void) {
     checkCompactPaging(active, primary);
     checkVisibleBadgeMapping(active);
     checkCompactDigitEvents(active, primary);
+    checkGridRouting(active, primary);
+    active.legacyHorizontal = other.legacyHorizontal = NO;
+    if (FluxSupportsNativeGrid()) {
+        CHECK(active.enginePageSize == FluxMaximumEnginePageSize);
+        for (NSMenuItem *item in active.menu.itemArray) CHECK(item.action != @selector(cycleCandidateCount:));
+    }
     checkNumbersAcrossClients(active, other);
     [active finishInputForClient:active.testClient];
 }

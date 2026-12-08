@@ -6,6 +6,7 @@
 
 #import "DoubaoEngine.h"
 #import "Session.h"
+#import "NativeGrid.h"
 #import "ShiftTap.h"
 #import "Update.h"
 #import "WeTypeEngine.h"
@@ -202,6 +203,31 @@ static id<FluxEngine> engineForVendor(FluxVendor vendor) {
 
 static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
 
+// IMK consults the server's candidate panel before delivering a key to a controller.
+// Keep the same panel for the lifetime of the server, including while it is hidden.
+static IMKCandidates *serverCandidatePanel(IMKServer *server, IMKCandidatePanelType type) {
+    static IMKCandidates *panel;
+    if (!panel) {
+        panel = [[IMKCandidates alloc] initWithServer:server panelType:type styleType:kIMKMain];
+    } else if (panel.panelType != type) {
+        if (panel.isVisible) [panel hide];
+        [panel setPanelType:type];
+    } else {
+        return panel;
+    }
+    [panel setAttributes:@{(NSString *)IMKCandidatesSendServerKeyEventFirst: @(type == kIMKScrollingGridCandidatePanel)}];
+    [panel setDismissesAutomatically:NO];
+    if (type == kIMKScrollingGridCandidatePanel) {
+        // IMK builds a segmented control from these labels on first expansion.
+        // Flux displays a single list in the order supplied by the engine.
+        if ([panel respondsToSelector:@selector(setSortingModes:)]) [panel setSortingModes:@[@"默认"]];
+        // Load the native grid before a key handler asks IMK to expand it.
+        NSWindowController *controller = FluxGridValue(panel, @"expandableWindowController");
+        if ([controller isKindOfClass:NSWindowController.class]) (void)controller.window;
+    }
+    return panel;
+}
+
 @interface FluxInputController : IMKInputController
 - (BOOL)configureVendor:(FluxVendor)vendor scheme:(FluxScheme)scheme client:(id<IMKTextInput>)client
                   error:(NSError **)error;
@@ -239,6 +265,14 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
     return self;
 }
 
+- (BOOL)usesNativeGrid {
+    return !_verticalCandidates && FluxSupportsNativeGrid();
+}
+
+- (NSUInteger)enginePageSize {
+    return self.usesNativeGrid ? FluxMaximumEnginePageSize : _candidateCount;
+}
+
 - (void)hideCandidates {
     if (!_visible && !_sourcePage) return;
     _visible = nil;
@@ -247,10 +281,11 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
     _sourceSpelling = nil;
     _sourcePrefix = nil;
     _presentedHighlight = NSNotFound;
-    if (_panel.isVisible) [_panel hide];
+    if (activeController == self && _panel.isVisible) [_panel hide];
 }
 
 - (void)hidePalettes {
+    if (activeController && activeController != self) return;
     if (activeController == self) [modeHint dismiss];
     [self hideCandidates];
     [super hidePalettes];
@@ -301,7 +336,7 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
         if (identifier != NSNotFound && [_panel selectCandidateWithIdentifier:identifier])
             matches = [self indexForCandidate:_panel.selectedCandidateString] == _session.highlight;
     }
-    if (!matches) {
+    if (!matches && _panel.panelType != kIMKScrollingGridCandidatePanel) {
         // Resolve a compact row relative to its viewport when lookup by string fails.
         NSInteger firstID = [_panel candidateStringIdentifier:_panelData.firstObject];
         NSInteger firstLine = firstID == NSNotFound ? 0 : [_panel lineNumberForCandidateWithIdentifier:firstID];
@@ -325,31 +360,29 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
         return;
     }
     if (!state.candidates.count) { [self hideCandidates]; return; }
+    BOOL firstPage = !_sourcePage;
     BOOL newPage = ![self pageMatchesState:state];
     if (newPage) {
         _sourceSpelling = [state.spelling copy];
         _sourcePrefix = [state.selectedPrefix copy];
         _sourcePage = [state.candidates copy];
-        _visible = _sourcePage.count <= _candidateCount ? _sourcePage : [_sourcePage subarrayWithRange:NSMakeRange(0, _candidateCount)];
+        NSUInteger limit = self.enginePageSize;
+        _visible = _sourcePage.count <= limit ? _sourcePage : [_sourcePage subarrayWithRange:NSMakeRange(0, limit)];
         _panelData = [self panelDataForWords:_visible];
         _presentedHighlight = NSNotFound;
     }
     IMKCandidatePanelType type = _verticalCandidates ? kIMKSingleColumnScrollingCandidatePanel :
-        kIMKSingleRowSteppingCandidatePanel;
+        (self.usesNativeGrid ? kIMKScrollingGridCandidatePanel : kIMKSingleRowSteppingCandidatePanel);
     _applyingCandidates = YES;
-    BOOL newPanel = !_panel || _panel.panelType != type;
-    if (newPanel) {
-        if (_panel.isVisible) [_panel hide];
-        // IMK gives a visible panel first refusal. handleEvent: receives the
-        // remaining keys, and candidateSelected: commits native selections.
-        _panel = [[IMKCandidates alloc] initWithServer:self.server panelType:type];
-        [_panel setDismissesAutomatically:NO];
-    }
-    BOOL opening = newPanel || !_panel.isVisible;
+    BOOL configure = !_panel || _panel.panelType != type;
+    if (configure) _panel = serverCandidatePanel(self.server, type);
+    BOOL opening = configure || !_panel.isVisible;
     if (newPage || opening) {
         _presentedHighlight = NSNotFound;
         [_panel setCandidateData:_panelData];
     }
+    if (firstPage && type == kIMKScrollingGridCandidatePanel && FluxGridIsExpanded(_panel))
+        FluxCollapseGrid(FluxGridValue(_panel, @"expandableWindowController"));
     if (opening || reposition) [_panel show:kIMKLocateCandidatesBelowHint];
     [self presentHighlight];
     _applyingCandidates = NO;
@@ -372,7 +405,7 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
 }
 
 - (void)candidateSelected:(NSAttributedString *)candidate {
-    if (_applyingCandidates) return;
+    if (_applyingCandidates || activeController != self) return;
     [self commitVisible:[self indexForCandidate:candidate] client:self.client];
 }
 
@@ -408,7 +441,7 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
         [_session finish];
         [self syncClient:client];
     }
-    engine.pageSize = preferredCandidateCount();
+    engine.pageSize = self.enginePageSize;
     if (![engine beginWithScheme:scheme error:error]) return NO;
     _session = [[FluxSession alloc] initWithEngine:engine];
     _sessionEngine = engine;
@@ -466,6 +499,7 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
     _session = nil;
     _sessionEngine = nil;
     [self hideCandidates];
+    _panel = nil;
     _shiftTap = (FluxShiftTap){0};
     _marked = nil;
 }
@@ -500,9 +534,11 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
     [menu addItemWithTitle:prefersChinesePunctuation() ? @"切换到英文标点" : @"切换到中文标点"
                     action:@selector(togglePunctuation:) keyEquivalent:@""];
 
-    NSString *countTitle = [NSString stringWithFormat:@"切换到 %lu 个候选词（当前 %lu）",
-                            (unsigned long)nextCandidateCount(count), (unsigned long)count];
-    [menu addItemWithTitle:countTitle action:@selector(cycleCandidateCount:) keyEquivalent:@""];
+    if (!controller.usesNativeGrid) {
+        NSString *countTitle = [NSString stringWithFormat:@"切换到 %lu 个候选词（当前 %lu）",
+                                (unsigned long)nextCandidateCount(count), (unsigned long)count];
+        [menu addItemWithTitle:countTitle action:@selector(cycleCandidateCount:) keyEquivalent:@""];
+    }
     [menu addItemWithTitle:[NSUserDefaults.standardUserDefaults boolForKey:VerticalCandidatesKey]
                         ? @"切换到横排候选词" : @"切换到竖排候选词"
                     action:@selector(toggleCandidateLayout:) keyEquivalent:@""];
@@ -604,14 +640,11 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
     BOOL vertical = [NSUserDefaults.standardUserDefaults boolForKey:VerticalCandidatesKey];
     if (count == _candidateCount && vertical == _verticalCandidates) return;
 
-    if (vertical != _verticalCandidates) {
-        [self hideCandidates];
-        _panel = nil;
-    }
+    if (vertical != _verticalCandidates) [self hideCandidates];
     _sourcePage = nil;
-    [_session setPageSize:count];
     _candidateCount = count;
     _verticalCandidates = vertical;
+    [_session setPageSize:self.enginePageSize];
     [self syncCandidatesReposition:NO];
 }
 
@@ -661,6 +694,82 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
         }
     }
     return badge;
+}
+
+static NSDictionary *gridBadgeMapping(id controller) {
+    id view = FluxGridValue(controller, @"listView");
+    id mapping = FluxGridValue(view, @"selectionKeyToCandidateMapping");
+    return [mapping isKindOfClass:NSDictionary.class] ? mapping : nil;
+}
+
+// The compact row and expanded grid use the same engine snapshot. Only IMK knows
+// which words received number badges after packing and scrolling the native rows.
+- (BOOL)handleGridDigit:(unichar)digit client:(id)sender {
+    id controller = FluxGridValue(_panel, @"expandableWindowController");
+    id label = nil;
+    if (FluxGridIsExpanded(_panel)) {
+        NSDictionary *mapping = gridBadgeMapping(controller);
+        if (!mapping.count) return NO;
+        id item = mapping[[NSString stringWithCharacters:&digit length:1]];
+        if (!item) return YES;
+        label = FluxGridValue(item, @"text");
+    } else {
+        NSArray *row = FluxGridValue(controller, @"stringIdentifiersForVisibleItemsInFirstLine");
+        if (![row isKindOfClass:NSArray.class] || !row.count) return NO;
+        NSUInteger slot = digit - '1';
+        if (slot >= row.count) return YES;
+        label = row[slot];
+    }
+    NSString *word = [label isKindOfClass:NSAttributedString.class] ? [label string] : label;
+    if (![word isKindOfClass:NSString.class]) return NO;
+    NSUInteger index = [_visible indexOfObject:word];
+    if (index == NSNotFound) return NO;
+    NSRange rest = NSMakeRange(index + 1, _visible.count - index - 1);
+    // For duplicate labels let IMK deliver the actual item to candidateSelected:.
+    if ([_visible indexOfObject:word inRange:rest] != NSNotFound) return NO;
+    [self commitVisible:index client:sender];
+    return YES;
+}
+
+// IMK can supply a key code without translated text. A printable key on
+// another layout keeps its own meaning, even if it occupies the US '=' position.
+static BOOL gridEqualKey(NSEvent *event) {
+    if (event.characters.length) return [event.characters isEqualToString:@"="];
+    if (event.modifierFlags & NSEventModifierFlagShift) return NO;
+    if (event.charactersIgnoringModifiers.length) return [event.charactersIgnoringModifiers isEqualToString:@"="];
+    return event.keyCode == kVK_ANSI_Equal || event.keyCode == kVK_ANSI_KeypadEquals;
+}
+
+- (void)moveGridDownForClient:(id)sender {
+    if (!FluxGridIsExpanded(_panel)) {
+        [_panel expand];
+        return;
+    }
+    if (_session.state.hasNext) {
+        NSString *last = _visible.lastObject;
+        BOOL atEnd = [self indexForCandidate:_panel.selectedCandidateString] == _visible.count - 1;
+        if (!atEnd && [_visible indexOfObject:last] == _visible.count - 1) {
+            id controller = FluxGridValue(_panel, @"expandableWindowController");
+            for (id item in gridBadgeMapping(controller).allValues) {
+                if ([FluxGridValue(item, @"text") isEqual:last]) { atEnd = YES; break; }
+            }
+        }
+        if (atEnd) {
+            [_session handleKey:FluxKeyNextPage character:@""];
+            [self syncClient:sender];
+            if (_panel.panelType == kIMKScrollingGridCandidatePanel && _panel.isVisible &&
+                !FluxGridIsExpanded(_panel)) [_panel expand];
+            return;
+        }
+    }
+    [_panel moveDown:self];
+}
+
+- (void)moveGridUp {
+    id<FluxGridDisclosureController> controller = FluxGridValue(_panel, @"expandableWindowController");
+    NSNumber *row = FluxGridValue(controller, @"lineIndexForSelectedCandidate");
+    if ([row isKindOfClass:NSNumber.class] && row.integerValue == 0 && FluxCollapseGrid(controller)) return;
+    [_panel moveUp:self];
 }
 
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
@@ -726,6 +835,30 @@ static NSString *const FluxCandidateIndex = @"FluxCandidateIndex";
     NSString *characters = event.characters;
     if (_visible.count && !_verticalCandidates && event.keyCode == kVK_Tab) return NO;
     unichar digit = characters.length == 1 ? [characters characterAtIndex:0] : 0;
+    if (_visible.count && _panel.panelType == kIMKScrollingGridCandidatePanel) {
+        if (digit >= '1' && digit <= '9') return [self handleGridDigit:digit client:sender];
+        if (gridEqualKey(event) || digit == '+' || event.keyCode == kVK_DownArrow) {
+            [self moveGridDownForClient:sender];
+            return YES;
+        }
+        if ((digit == '-' || event.keyCode == kVK_UpArrow) && FluxGridIsExpanded(_panel)) {
+            [self moveGridUp];
+            return YES;
+        }
+        if (event.keyCode == kVK_LeftArrow || event.keyCode == kVK_RightArrow) {
+            if (event.keyCode == kVK_LeftArrow) [_panel moveLeft:self];
+            else [_panel moveRight:self];
+            return YES;
+        }
+        if (event.keyCode == kVK_Space) {
+            id selected = _panel.selectedCandidateString;
+            NSUInteger index = [self indexForCandidate:selected];
+            if (!selected && !FluxGridIsExpanded(_panel)) index = _session.highlight;
+            if (index == NSNotFound) return NO;
+            [self commitVisible:index client:sender];
+            return YES;
+        }
+    }
     if (_visible.count && digit >= '1' && digit <= '9' && digit - '0' <= (NSInteger)_candidateCount) {
         NSUInteger index = [self indexForBadge:digit - '1'];
         if (index == NSNotFound) return NO;

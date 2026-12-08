@@ -47,9 +47,9 @@ $(BUILD)/flux-engine-check: tests/macos_engine.m $(ENGINE_SOURCES) $(HEADERS) Ma
 	mkdir -p "$(BUILD)"
 	xcrun clang $(DARWIN_FLAGS) $(MACOS_ARCH_FLAGS) -framework Foundation -Wl,-rpath,@loader_path/Frameworks -o "$@" tests/macos_engine.m $(ENGINE_SOURCES)
 
-$(BUILD)/flux-inputsource-check: tests/macos_inputsource.m Makefile
+$(BUILD)/flux-inputsource-check: tests/macos_inputsource.m macos/NativeGrid.h Makefile
 	mkdir -p "$(BUILD)"
-	xcrun clang $(DARWIN_FLAGS) $(MACOS_ARCH_FLAGS) -framework Foundation -framework AppKit -framework Carbon -framework CoreGraphics -o "$@" $<
+	xcrun clang $(DARWIN_FLAGS) $(MACOS_ARCH_FLAGS) -framework Foundation -framework AppKit -framework Carbon -framework CoreGraphics -framework InputMethodKit -o "$@" $<
 
 CHECK_APP = $(BUILD)/FluxCandidateCheck.app/Contents
 $(BUILD)/flux-candidate-check: tests/macos_candidates.m tests/CandidateCheck-Info.plist $(APP_SOURCES) $(ENGINE_SOURCES) $(HEADERS) Makefile

@@ -1,3 +1,4 @@
+#import "../macos/NativeGrid.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
@@ -285,16 +286,50 @@ static int runDesktopCheck(BOOL applePinyin) {
             rowHeight = fluxPanelHeight(text);
             return rowHeight > 0 && text.hasMarkedText && [text.string isEqual:marked];
         });
+        BOOL requireGrid = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 || FluxSupportsNativeGrid();
+        if (requireGrid && !FluxSupportsNativeGrid())
+            fprintf(stderr, "This system did not expose the native disclosure interface.\n");
+        // A second '=' can mask the first leaking into the document. Cancel after
+        // exactly one press and verify the entire original text, including its suffix.
+        if (requireGrid) {
+            sendKey(kVK_ANSI_Equal, 0);
+            BOOL (^gridAtMarkedText)(void) = ^BOOL{
+                return NSEqualRanges(text.markedRange, NSMakeRange(compactResult.length, 2)) &&
+                    [text.string isEqual:marked] &&
+                    fluxPanelHeight(text) > rowHeight * 1.5;
+            };
+            BOOL firstExpanded = waitUntil(1, gridAtMarkedText);
+            // Check again after animation; a transient window cannot receive the next key.
+            pump(0.4);
+            firstExpanded = firstExpanded && gridAtMarkedText();
+            sendKey(kVK_Escape, 0);
+            BOOL cancelledCleanly = waitUntil(1, ^BOOL{
+                return !text.hasMarkedText && [text.string isEqual:compactResult];
+            });
+            browsing &= firstExpanded && cancelledCleanly;
+            if (!firstExpanded || !cancelledCleanly)
+                fprintf(stderr, "First '=' followed by Escape: expanded=%d, original text restored=%d\n",
+                        firstExpanded, cancelledCleanly);
+            sendKey(kVK_ANSI_W, 0);
+            sendKey(kVK_ANSI_O, 0);
+            browsing &= waitUntil(2, ^BOOL{
+                return [text.string isEqual:marked] && text.hasMarkedText && fluxPanelHeight(text) > 0;
+            });
+        }
         const struct { CGKeyCode code; CGEventFlags flags; } pageKeys[] = {
-            {kVK_DownArrow, 0}, {kVK_ANSI_Equal, 0}, {kVK_ANSI_Equal, 0},
-            {kVK_ANSI_Equal, kCGEventFlagMaskShift}, {kVK_ANSI_Minus, 0}
+            {kVK_ANSI_Equal, 0}, {kVK_ANSI_Equal, 0}, {kVK_ANSI_Equal, kCGEventFlagMaskShift},
+            {kVK_RightArrow, 0}, {kVK_DownArrow, 0}, {kVK_LeftArrow, 0}, {kVK_UpArrow, 0}
         };
         for (size_t i = 0; i < sizeof(pageKeys) / sizeof(pageKeys[0]); ++i) {
             sendKey(pageKeys[i].code, pageKeys[i].flags);
-            browsing &= waitUntil(1, ^BOOL{
+            BOOL expectedPanel = waitUntil(1, ^BOOL{
                 CGFloat height = fluxPanelHeight(text);
-                return [text.string isEqual:marked] && text.hasMarkedText && height > 0 && height <= rowHeight * 1.5;
+                BOOL sizeMatches = requireGrid ? height > rowHeight * 1.5 : height > 0 && height <= rowHeight * 1.5;
+                return [text.string isEqual:marked] && text.hasMarkedText && sizeMatches;
             });
+            if (!expectedPanel) fprintf(stderr, "Navigation step %zu, initial %.0f pt, actual %.0f pt, marked=%d\n",
+                i + 1, rowHeight, fluxPanelHeight(text), text.hasMarkedText);
+            browsing &= expectedPanel;
         }
         sendKey(kVK_ANSI_2, 0);
         NSString *prefix = [text.string copy];
